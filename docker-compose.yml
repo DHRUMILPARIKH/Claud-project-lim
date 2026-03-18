@@ -1,0 +1,48 @@
+version: '3.8'
+
+services:
+  ollama:
+    build:
+      context: ./1_llm_chatbot
+      dockerfile: ollama.dockerfile
+    container_name: ollama-service
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    environment:
+      - OLLAMA_HOST=0.0.0.0:11434
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:11434/api/tags" ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    networks:
+      - chatbot-network
+
+  chatbot:
+    build:
+      context: ./1_llm_chatbot
+      dockerfile: chatbot.dockerfile
+    container_name: chatbot-app
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      - OLLAMA_API_URL=http://ollama:11434
+      - OLLAMA_MODEL=mistral
+    stdin_open: true
+    tty: true
+    volumes:
+      - ./1_llm_chatbot:/app
+    networks:
+      - chatbot-network
+
+volumes:
+  ollama_data:
+    driver: local
+
+networks:
+  chatbot-network:
+    driver: bridge

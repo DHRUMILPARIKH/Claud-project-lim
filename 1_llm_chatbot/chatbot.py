@@ -1,23 +1,30 @@
 """
-POC 1 - Simple Q&A Chatbot using Claude (Anthropic SDK)
+POC 1 - Simple Q&A Chatbot using Ollama (Local LLM)
 Demonstrates:
   - Conversation history (messages[])
   - System prompt with bookstore persona
   - Zero-shot and few-shot prompting
   - Streaming responses (token by token)
+  - Local LLM inference using Ollama (Mistral 7B)
 """
 
 import os
+import json
+import requests
 from dotenv import load_dotenv
-import anthropic
 
-# Load API key from .env
+# Load configuration from .env
 load_dotenv()
-API_KEY = os.getenv("ANTHROPIC_API_KEY")
-if not API_KEY:
-    raise ValueError("ANTHROPIC_API_KEY not set. Add it to your .env file.")
+OLLAMA_API_URL = os.getenv("OLLAMA_API_URL", "http://localhost:11434")
+MODEL = os.getenv("OLLAMA_MODEL", "mistral")
 
-client = anthropic.Anthropic(api_key=API_KEY)
+# Verify Ollama connection
+try:
+    response = requests.get(f"{OLLAMA_API_URL}/api/tags", timeout=2)
+    if response.status_code != 200:
+        raise ValueError(f"Ollama service not accessible. Status: {response.status_code}")
+except requests.exceptions.RequestException as e:
+    raise ValueError(f"Cannot connect to Ollama at {OLLAMA_API_URL}. Make sure Ollama is running. Error: {e}")
 
 # ─── System Prompt ───────────────────────────────────────────────────────────
 # Demonstrates:
@@ -46,15 +53,13 @@ Many books blend both — great story AND beautiful writing!
 - Keep responses concise but warm
 """
 
-MODEL = "claude-opus-4-6"
-
 # ─── Conversation History ─────────────────────────────────────────────────────
 messages: list[dict] = []
 
 
 def stream_response(user_input: str) -> str:
     """
-    Append user message, stream Claude's response token by token,
+    Append user message, stream Ollama's response token by token,
     then append the full assistant reply to history.
     Returns the complete assistant text.
     """
@@ -64,15 +69,47 @@ def stream_response(user_input: str) -> str:
 
     print("\nAssistant: ", end="", flush=True)
 
-    with client.messages.stream(
-        model=MODEL,
-        max_tokens=1024,
-        system=SYSTEM_PROMPT,
-        messages=messages,
-    ) as stream:
-        for text_chunk in stream.text_stream:
-            print(text_chunk, end="", flush=True)
-            full_response += text_chunk
+    # Build the prompt with system instructions and conversation history
+    prompt = SYSTEM_PROMPT + "\n\n"
+    for msg in messages[:-1]:  # All messages except the last user message
+        if msg["role"] == "user":
+            prompt += f"User: {msg['content']}\n"
+        else:
+            prompt += f"Assistant: {msg['content']}\n"
+
+    # Add the current user message
+    prompt += f"User: {user_input}\nAssistant:"
+
+    try:
+        # Stream response from Ollama using /api/generate endpoint
+        response = requests.post(
+            f"{OLLAMA_API_URL}/api/generate",
+            json={
+                "model": MODEL,
+                "prompt": prompt,
+                "stream": True,
+                "temperature": 0.7,
+            },
+            stream=True,
+            timeout=300
+        )
+        response.raise_for_status()
+
+        # Stream tokens as they arrive
+        for line in response.iter_lines():
+            if line:
+                data = json.loads(line)
+                if "response" in data:
+                    token = data["response"]
+                    print(token, end="", flush=True)
+                    full_response += token
+                if data.get("done", False):
+                    break
+
+    except requests.exceptions.RequestException as e:
+        error_msg = f"Error connecting to Ollama: {e}"
+        print(f"\n{error_msg}")
+        full_response = error_msg
 
     print()  # newline after streaming ends
 
@@ -85,7 +122,7 @@ def stream_response(user_input: str) -> str:
 def print_banner():
     print("=" * 60)
     print("  The Page Turner - AI Bookstore Assistant")
-    print("  Powered by Claude (claude-opus-4-6)")
+    print(f"  Powered by Ollama ({MODEL})")
     print("=" * 60)
     print("Type 'quit' or 'exit' to end the chat.")
     print("Type 'history' to see the conversation so far.")
